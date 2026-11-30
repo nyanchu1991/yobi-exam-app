@@ -386,6 +386,18 @@
   }
   .clamp-box.streaming .ai-explanation-content { max-height: 9.5em; overflow-y: auto; }
   .clamp-toggle { display: block; width: 100%; margin-top: 6px; padding: 8px; background: transparent; border: 1px solid var(--border2); border-radius: 8px; color: var(--text2); font-size: 12px; font-family: inherit; cursor: pointer; }
+  .trend-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 14px 10px; margin-bottom: 24px; }
+  .trend-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .trend-table th { text-align: left; font-weight: 400; font-size: 11px; color: var(--text2); padding: 6px 4px; border-bottom: 1px solid var(--border2); white-space: nowrap; }
+  .trend-table td { padding: 8px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .trend-table td.num { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+  .trend-table td.rank { color: var(--text3); width: 1.8em; }
+  .trend-bar { display: inline-block; height: 6px; border-radius: 3px; background: var(--gold); vertical-align: middle; margin-right: 6px; }
+  .trend-tag { font-size: 10px; padding: 1px 6px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
+  .trend-tag.due { color: var(--gold2); border: 1px solid var(--gold); }
+  .trend-tag.hot { color: var(--blue); border: 1px solid var(--blue); }
+  .trend-foot { font-size: 11px; color: var(--text3); line-height: 1.7; margin-top: 10px; }
+  .trend-reason { font-size: 12px; color: var(--text2); margin: -6px 0 12px; }
   .page { display: none; }
   .page.active { display: block; }
 
@@ -476,6 +488,10 @@
         <button class="mode-btn active" data-mode="random" onclick="selectMode(this)">🎲 ランダム</button>
         <button class="mode-btn" data-mode="weak" onclick="selectMode(this)">📌 苦手優先</button>
         <button class="mode-btn" data-mode="year" onclick="selectMode(this)">📅 本試験形式</button>
+        <button class="mode-btn" data-mode="trend" onclick="selectMode(this)">📈 傾向予想</button>
+      </div>
+      <div id="mode-note" style="font-size:12px;color:var(--text2);margin:-4px 0 12px;display:none;">
+        過去問（H28〜R8）でよく出る論点・しばらく出ていない論点を選び、本試験の問題を見本にAIが予想問題を作ります
       </div>
       <div class="section-title">問題数</div>
       <div class="mode-selector" id="count-selector">
@@ -598,6 +614,12 @@
     </div>
     <div class="section-title" style="margin-top:8px;">科目別 正答率</div>
     <div class="subject-stats" id="subject-stats-list"></div>
+    <div class="section-title" style="margin-top:24px;">📈 頻出論点ランキング <span style="font-size:12px;color:var(--text2);font-weight:400;" id="trend-range"></span></div>
+    <div class="trend-box">
+      <div class="mode-selector" id="trend-subject-selector" style="margin-bottom:10px;"></div>
+      <div id="trend-table"></div>
+      <p class="trend-foot">問題文の書き出し（「〇〇に関する次の…」）から論点を取り出して、出題された年の数を数えています。事例問題など論点を取り出せない問題は含みません。「そろそろ」は、よく出る論点のうち、ふだんの出題間隔以上に出ていないもの。予想は過去の傾向からの目安です。</p>
+    </div>
   </div>
 
 </div>
@@ -886,6 +908,127 @@ function downloadQuizLogCSV() {
 function getSubjectStats(subId) {
   if (!stats[subId]) stats[subId] = { total: 0, correct: 0, wrong: 0 };
   return stats[subId];
+}
+
+// ─── 過去問の出題傾向（論点ごとの出題年・予想スコア） ───
+// 問題文の書き出しから論点名を取り出す（取り出せない問題は null）
+const TOPIC_ALIASES = {
+  '日本国憲法の改正': '憲法改正', '憲法第9条の解釈': '憲法第9条', '国家賠償法': '国家賠償',
+  '放火の罪': '放火罪', '違法収集証拠の証拠能力': '違法収集証拠排除法則',
+  '名誉毀損罪及び侮辱罪': '名誉毀損罪', '業務妨害罪': '信用及び業務に対する罪',
+};
+function pastTopicOf(q) {
+  const t = (q.question || '').replace(/\s+/g, '')
+    .replace(/^[(（]配点[：:][^)）]*[)）]/, '').replace(/^いわゆる/, '')
+    .replace(/[（(][^（()）]*[)）]/g, '');
+  const m = t.match(/^(.{2,30}?)(?:に関する|についての|について|に関し)/);
+  if (!m) return null;
+  let topic = m[1];
+  // 「次の見解は，」「次の対話は、」などの前置きを除く。事例・会話そのものが主題の問題は対象外
+  topic = topic.replace(/^次の(?:見解|対話|会話|文章|記述|【[^】]*】)は[，、,]/, '');
+  if (/^(?:次の|【|学生|教授|甲|乙)|事例|罪責|各記述/.test(topic) || topic.length < 2) return null;
+  return TOPIC_ALIASES[topic] || topic;
+}
+let _trendCache = null;
+// 科目ごとに { topic, years:[年], lastYear, count, score, due, hot, sample:[問題] } を作る
+function getTrendData() {
+  if (_trendCache) return _trendCache;
+  if (typeof PAST_Q_DB === 'undefined') return null;
+  const yearLabel = {};
+  const bySubj = {};
+  PAST_Q_DB.forEach(q => {
+    yearLabel[q.year] = (q.year_label || '').replace(/（.*$/, '');
+    const topic = pastTopicOf(q);
+    if (!topic) return;
+    const t = ((bySubj[q.subject] ??= {})[topic] ??= { topic, subject: q.subject, years: new Set(), samples: [] });
+    t.years.add(Number(q.year));
+    t.samples.push(q);
+  });
+  const allYears = Object.keys(yearLabel).map(Number).sort((a, b) => a - b);
+  const first = allYears[0], latest = allYears[allYears.length - 1], span = latest - first + 1;
+  const result = { first, latest, span, yearLabel, subjects: {} };
+  Object.entries(bySubj).forEach(([subj, topics]) => {
+    result.subjects[subj] = Object.values(topics).map(t => {
+      const years = [...t.years].sort((a, b) => a - b);
+      const count = years.length;
+      const lastYear = years[count - 1];
+      const gap = latest - lastYear;               // 最後に出てから何年たったか
+      const interval = span / count;               // ふだんの出題間隔（年）
+      const freq = count / span;
+      const due = count >= 2 && gap >= Math.max(2, Math.round(interval)); // よく出るのに最近出ていない
+      const hot = freq >= 0.4;                     // ほぼ2〜3年に1回以上
+      const score = freq * (0.6 + Math.min(gap / interval, 1.5)) + (count >= 2 ? 0.05 : 0);
+      return { topic: t.topic, subject: subj, years, count, lastYear, gap, due, hot, score, samples: t.samples };
+    }).sort((a, b) => b.count - a.count || b.score - a.score);
+  });
+  _trendCache = result;
+  return result;
+}
+function trendYearLabel(y) {
+  const d = getTrendData();
+  return (d && d.yearLabel[y]) || String(y);
+}
+function trendReason(t) {
+  const d = getTrendData();
+  return `過去${d.span}年で${t.count}年出題・最後は${trendYearLabel(t.lastYear)}${t.due ? '（そろそろ）' : t.hot ? '（頻出）' : ''}`;
+}
+// 傾向予想モード：選んだ科目から、予想スコアの高い論点を問題数ぶん選ぶ（上位から重み付きで抽選）
+function pickTrendTopics(subjectNames, total) {
+  const d = getTrendData();
+  if (!d) return [];
+  const cands = [];
+  subjectNames.forEach(name => {
+    const list = (d.subjects[name] || []).filter(t => t.count >= 2).sort((a, b) => b.score - a.score).slice(0, 12);
+    list.forEach(t => cands.push(t));
+  });
+  // 論点を取り出せる過去問が少ない科目（民法・商法・民訴）は、1回だけ出た論点も候補に入れる
+  if (cands.length < total) subjectNames.forEach(name => (d.subjects[name] || []).filter(t => t.count === 1 && t.lastYear >= d.latest - 4).forEach(t => cands.push(t)));
+  const picks = [];
+  const pool = cands.map(t => ({ t, w: t.score }));
+  while (picks.length < total && pool.length) {
+    const sum = pool.reduce((n, x) => n + x.w, 0);
+    let r = Math.random() * sum, i = 0;
+    while (i < pool.length - 1 && (r -= pool[i].w) > 0) i++;
+    picks.push(pool.splice(i, 1)[0].t);
+  }
+  return picks;
+}
+function trendPromptBlock(picks) {
+  const lines = picks.map((t, i) => {
+    const ex = shuffle(t.samples).slice(0, 2).map(q => {
+      const body = q.question.replace(/^[(（]配点[：:][^)）]*[)）]\s*/, '').replace(/\s+/g, ' ').slice(0, 350);
+      return `  見本（${trendYearLabel(q.year)}本試験）: ${body}`;
+    }).join('\n');
+    return `${i + 1}. 【${t.subject}】${t.topic}（${trendReason(t)}）\n${ex}`;
+  });
+  return `\n【傾向予想モード】過去問の出題傾向から、次回の本試験で出題が予想される論点を選びました。
+次の論点から1問ずつ、上から順に${picks.length}問作ってください（各問題の "subject" はその論点の科目、"topic" に論点名を入れる）。
+見本は本試験の実際の問題です。形式・レベル・ひっかけ方の参考にし、見本と同じ問題・同じ記述は出さず、その論点で見本とは別の角度（関連判例・要件・例外）を問うこと。
+${lines.join('\n')}
+`;
+}
+
+// ─── 頻出論点ランキング（成績画面） ───
+let trendSubject = null;
+function renderTrendRanking() {
+  const d = getTrendData();
+  const sel = document.getElementById('trend-subject-selector');
+  const box = document.getElementById('trend-table');
+  if (!d || !sel || !box) return;
+  document.getElementById('trend-range').textContent = `（${trendYearLabel(d.first)}〜${trendYearLabel(d.latest)}の本試験）`;
+  const names = SUBJECTS.map(s => s.name).filter(n => d.subjects[n]);
+  if (!trendSubject || !names.includes(trendSubject)) trendSubject = names[0];
+  sel.innerHTML = names.map(n => `<button class="mode-btn ${n === trendSubject ? 'active' : ''}" onclick="trendSubject='${n}';renderTrendRanking()">${escapeHTML(n)}</button>`).join('');
+  const list = d.subjects[trendSubject].slice(0, 15);
+  const max = Math.max(...list.map(t => t.count));
+  box.innerHTML = `<table class="trend-table">
+    <thead><tr><th></th><th>論点</th><th style="text-align:right">出題（${d.span}年中）</th><th style="text-align:right">最後</th></tr></thead>
+    <tbody>${list.map((t, i) => `<tr>
+      <td class="rank">${i + 1}</td>
+      <td>${escapeHTML(t.topic)}${t.due ? '<span class="trend-tag due">そろそろ</span>' : ''}${t.hot && !t.due ? '<span class="trend-tag hot">頻出</span>' : ''}</td>
+      <td class="num"><span class="trend-bar" style="width:${Math.round(36 * t.count / max)}px"></span>${t.count}年</td>
+      <td class="num">${escapeHTML(trendYearLabel(t.lastYear))}</td>
+    </tr>`).join('')}</tbody></table>`;
 }
 
 // ─── AIへの共通の指示：現行法で出題・解説する ───
@@ -1177,6 +1320,8 @@ function selectMode(btn) {
   document.querySelectorAll('#mode-selector .mode-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
   currentMode = btn.dataset.mode;
+  const note = document.getElementById('mode-note');
+  if (note) note.style.display = currentMode === 'trend' ? '' : 'none';
 }
 function selectDiff(btn) {
   document.querySelectorAll('#diff-selector .mode-btn').forEach(b => b.classList.remove('active'));
@@ -1253,6 +1398,7 @@ async function generateQuestion(subjects, total) {
   qc.innerHTML = `<div class="loading-box"><div class="spinner"></div><div class="loading-text">AIが問題を生成中…</div></div>`;
 
   const subjectNames = subjects.map(id => SUBJECTS.find(s => s.id === id).name).join('、');
+  const trendPicks = currentMode === 'trend' ? pickTrendTopics(subjects.map(id => SUBJECTS.find(s => s.id === id).name), total) : [];
   const diffStr = currentDiff === 'all' ? '基礎〜難問まで混合' : currentDiff === 'easy' ? '基礎レベル' : currentDiff === 'medium' ? '標準レベル' : '難問レベル';
   const prompt = `あなたは司法試験予備試験の短答式問題作成の専門家です。
 以下の条件で問題を${total}問生成してください。
@@ -1260,7 +1406,7 @@ async function generateQuestion(subjects, total) {
 科目: ${subjectNames}
 難易度: ${diffStr}
 出題モード: ${currentMode === 'weak' ? '苦手問題（ひっかけ・例外・判例知識重視）' : currentMode === 'year' ? '本試験形式（正確な条文・判例問題）' : 'ランダム（バランスよく）'}
-${currentMode === 'weak' ? buildWeakContext(subjects) : ''}
+${currentMode === 'weak' ? buildWeakContext(subjects) : ''}${trendPicks.length ? trendPromptBlock(trendPicks) : ''}
 【出力フォーマット（JSON配列のみ・マークダウン不要）】
 [
   {
@@ -1270,7 +1416,7 @@ ${currentMode === 'weak' ? buildWeakContext(subjects) : ''}
     "question": "問題文（条文・判例・通説に基づく正確な内容）",
     "options": ["選択肢A", "選択肢B", "選択肢C", "選択肢D", "選択肢E"],
     "answer": 0,
-    "explanation": "正解の理由と関連条文・判例を含む詳細解説（150字以上）"
+    "explanation": "正解の理由と関連条文・判例を含む詳細解説（150字以上）"${currentMode === 'trend' ? ',\n    "topic": "論点名"' : ''}
   }
 ]
 
@@ -1303,6 +1449,11 @@ ${CURRENT_LAW_RULES}`;
     if (!jsonMatch) throw new Error('JSON parse failed (No JSON array found)');
     
     quizQuestions = JSON.parse(jsonMatch[0]);
+    // 傾向予想：上から順に作らせたので、同じ順番の論点の出題理由を付ける
+    if (trendPicks.length) quizQuestions.forEach((q, i) => {
+      const t = trendPicks.find(p => p.topic === q.topic) || trendPicks[i];
+      if (t) q.trend = { topic: t.topic, reason: trendReason(t) };
+    });
     showQuestion();
   } catch (e) {
     if (session !== quizSession) return;
@@ -1324,6 +1475,7 @@ function showQuestion() {
       <div class="quiz-progress">${currentQIndex + 1} / ${quizQuestions.length} 問</div>
     </div>
     <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${(currentQIndex/quizQuestions.length)*100}%"></div></div>
+    ${q.trend ? `<div class="trend-reason">📈 予想論点：${escapeHTML(q.trend.topic)} — ${escapeHTML(q.trend.reason)}</div>` : ''}
     <div class="question-card">
       <div class="question-num">問 ${currentQIndex + 1}</div>
       <div class="question-text">${escapeHTML(q.question)}</div>
@@ -1584,6 +1736,7 @@ function downloadCSV() {
 
 // ─── STATS PAGE ───
 function renderStats() {
+  try { renderTrendRanking(); } catch (e) { console.error('trend ranking failed:', e); }
   const overview = document.getElementById('stats-overview');
   let totalQ = 0, totalC = 0;
   SUBJECTS.forEach(s => {
