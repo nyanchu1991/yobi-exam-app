@@ -8,9 +8,12 @@ const MODELS = {
   daily: 'claude-sonnet-5-5',    // 今日の一問（1日1回。本試験レベルの正確さを優先）
 };
 const DEFAULT_PURPOSE = 'generate';
-const MAX_TOKENS_LIMIT = 4000;
-// 問題の生成だけは、10問まとめて作るため上限を大きくする
-const MAX_TOKENS_LIMIT_BY_PURPOSE = { generate: 12000 };
+// Sonnet 5.5 は答える前に考える（adaptive thinking が既定で有効）。考えた分も max_tokens と料金に含まれるので、上限は余裕を持たせる
+const MAX_TOKENS_LIMIT = 12000;
+// 問題の生成は10問まとめて作るため、さらに大きくする
+const MAX_TOKENS_LIMIT_BY_PURPOSE = { generate: 32000 };
+// 考える深さ（effort）。既定の high だと考える量が多く、時間と料金がかさむため medium にする
+const EFFORT = 'medium';
 const MAX_PROMPT_CHARS = 30000;
 
 function passphraseMatches(given) {
@@ -78,6 +81,7 @@ export default async function handler(req, res) {
         model,
         max_tokens: maxTokens,
         stream: true,
+        ...(model.startsWith('claude-sonnet-5') ? { output_config: { effort: EFFORT } } : {}),
         messages: messages.map(m => ({ role: m.role, content: m.content })),
       }),
     });
@@ -99,6 +103,8 @@ export default async function handler(req, res) {
   res.setHeader('X-Accel-Buffering', 'no');
   const send = obj => res.write(JSON.stringify(obj) + '\n');
   send({ start: true }); // すぐに1行送って接続を生かす
+  // AIが考えている間は文字が届かないので、5秒ごとに小さな行を送って接続が切られないようにする
+  const heartbeat = setInterval(() => { try { send({ p: 1 }); } catch {} }, 5000);
 
   let text = '', stop = null, usedModel = model, outTokens = null, buf = '';
   const decoder = new TextDecoder();
@@ -130,5 +136,6 @@ export default async function handler(req, res) {
     console.error(`[api] stream exception purpose=${purpose} model=${model} ms=${Date.now() - started}`, err);
     send({ error: 'AIの返答の受信中にエラーが発生しました。' });
   }
+  clearInterval(heartbeat);
   res.end();
 }
