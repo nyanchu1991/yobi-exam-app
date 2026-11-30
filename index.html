@@ -1401,7 +1401,7 @@ async function generateQuestion(subjects, total) {
   const trendPicks = currentMode === 'trend' ? pickTrendTopics(subjects.map(id => SUBJECTS.find(s => s.id === id).name), total) : [];
   const diffStr = currentDiff === 'all' ? '基礎〜難問まで混合' : currentDiff === 'easy' ? '基礎レベル' : currentDiff === 'medium' ? '標準レベル' : '難問レベル';
   const prompt = `あなたは司法試験予備試験の短答式問題作成の専門家です。
-以下の条件で問題を${total}問生成してください。
+以下の条件で問題を${total}問生成してください（JSON配列の要素は必ず${total}個。途中で止めないこと）。
 
 科目: ${subjectNames}
 難易度: ${diffStr}
@@ -1430,24 +1430,33 @@ ${currentMode === 'weak' ? buildWeakContext(subjects) : ''}${trendPicks.length ?
 ${CURRENT_LAW_RULES}`;
 
   try {
-    const data = await callClaude(prompt, Math.min(32000, 2500 * total + 4000), 'generate', t => {
-      if (session !== quizSession) return;
-      const n = (t.match(/"question"\s*:/g) || []).length;
-      const el = qc.querySelector('.loading-text');
-      if (el) el.textContent = `AIが問題を生成中…（${Math.min(n, total)} / ${total}問）`;
-    });
-    if (session !== quizSession) return; // 生成中に演習を中断・やり直した
-    const raw = data.content?.[0]?.text || '';
-    let jsonText = raw.trim();
-    
-    // MarkdownのJSONコードブロックのトリミング処理
-    if (jsonText.startsWith('```')) {
-      jsonText = jsonText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
+    // 1回で全問そろわなかったときは、足りない分だけ追加で作らせる（最大2回）
+    const got = [];
+    let lastStop = null;
+    for (let round = 0; round < 3 && got.length < total; round++) {
+      const remaining = total - got.length;
+      const p = round === 0 ? prompt : `${prompt}
+
+【追加の依頼】上の条件ですでに${got.length}問を作成済みです。残りの${remaining}問だけを、JSON配列（要素は${remaining}個）で出力してください。${trendPicks.length ? `傾向予想の論点は${got.length + 1}番目以降を使うこと。` : ''}
+作成済みの問題（これらと同じ論点・同じ内容は避けること）:
+${got.map((q, k) => `${k + 1}. ${String(q.question).slice(0, 80)}`).join('\n')}`;
+      const data = await callClaude(p, Math.min(32000, 2500 * remaining + 4000), 'generate', t => {
+        if (session !== quizSession) return;
+        const n = got.length + (t.match(/"question"\s*:/g) || []).length;
+        const el = qc.querySelector('.loading-text');
+        if (el) el.textContent = `AIが問題を生成中…（${Math.min(n, total)} / ${total}問）`;
+      });
+      if (session !== quizSession) return; // 生成中に演習を中断・やり直した
+      lastStop = data.stop_reason;
+      let jsonText = (data.content?.[0]?.text || '').trim();
+      if (jsonText.startsWith('```')) jsonText = jsonText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
+      const parsed = parseQuestionArray(jsonText);
+      if (!parsed.length) break;
+      got.push(...parsed.slice(0, remaining));
     }
-    
-    quizQuestions = parseQuestionArray(jsonText);
+    quizQuestions = got.map((q, k) => ({ ...q, id: k + 1 }));
     if (!quizQuestions.length) {
-      throw new Error(data.stop_reason === 'max_tokens'
+      throw new Error(lastStop === 'max_tokens'
         ? 'AIの出力が上限に達して、1問目の途中で切れました。もう一度お試しください。'
         : 'AIの返答を読み取れませんでした。もう一度お試しください。');
     }
@@ -1488,6 +1497,10 @@ function parseQuestionArray(text) {
   return out;
 }
 function validAIQuestion(q) {
+  if (q && typeof q.answer === 'string') { // "1" や "B" で返ってきた場合も読む
+    const a = q.answer.trim();
+    q.answer = /^[A-Ea-e]$/.test(a) ? a.toUpperCase().charCodeAt(0) - 65 : Number(a);
+  }
   return q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length >= 2
     && Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length;
 }
