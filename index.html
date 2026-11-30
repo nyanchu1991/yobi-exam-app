@@ -1109,7 +1109,7 @@ ${CURRENT_LAW_RULES}
 ${examples ? `\n本試験の記述の例（レベルと文体の参考。同じ内容は出さないこと）:\n${examples}\n` : ''}${recent.length ? `\n最近出した論点（避けること）: ${recent.join('、')}\n` : ''}
 【出力（JSONのみ・マークダウン不要）】
 {"topic": "論点（15字以内）", "statement": "記述", "answer": true または false（正しい記述ならtrue）, "explanation": "正誤の理由。根拠条文・判例と、誤りの場合はどこが誤りかを明示（200字程度）"}`;
-  const data = await callClaude(prompt, 3000, 'daily');
+  const data = await callClaude(prompt, 8000, 'daily');
   const raw = (data.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n');
   if (!raw.trim()) throw new Error(`AIの返答が空でした（${data.stop_reason || '理由不明'}）`);
   const o = parseDailyJSON(raw);
@@ -1258,7 +1258,7 @@ ${CURRENT_LAW_RULES}
 
 根拠条文・判例、誤りの場合はどこがどう誤りか、関連してよく問われる知識を簡潔にまとめてください。`;
   try {
-    const data = await callClaude(prompt, 4000, 'explain', t => {
+    const data = await callClaude(prompt, 10000, 'explain', t => {
       box.innerHTML = `<div class="clamp-box streaming"><div class="ai-explanation-content">${escapeHTML(t)}</div></div>`;
       const c = box.querySelector('.ai-explanation-content');
       c.scrollTop = c.scrollHeight; // 書かれていく最新の行を見せる
@@ -1430,7 +1430,7 @@ ${currentMode === 'weak' ? buildWeakContext(subjects) : ''}${trendPicks.length ?
 ${CURRENT_LAW_RULES}`;
 
   try {
-    const data = await callClaude(prompt, Math.min(12000, 1200 * total + 1000), 'generate', t => {
+    const data = await callClaude(prompt, Math.min(32000, 2500 * total + 4000), 'generate', t => {
       if (session !== quizSession) return;
       const n = (t.match(/"question"\s*:/g) || []).length;
       const el = qc.querySelector('.loading-text');
@@ -1445,10 +1445,12 @@ ${CURRENT_LAW_RULES}`;
       jsonText = jsonText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
     }
     
-    const jsonMatch = jsonText.match(/\[[\s\S]*\]/);
-    if (!jsonMatch) throw new Error('JSON parse failed (No JSON array found)');
-    
-    quizQuestions = JSON.parse(jsonMatch[0]);
+    quizQuestions = parseQuestionArray(jsonText);
+    if (!quizQuestions.length) {
+      throw new Error(data.stop_reason === 'max_tokens'
+        ? 'AIの出力が上限に達して、1問目の途中で切れました。もう一度お試しください。'
+        : 'AIの返答を読み取れませんでした。もう一度お試しください。');
+    }
     // 傾向予想：上から順に作らせたので、同じ順番の論点の出題理由を付ける
     if (trendPicks.length) quizQuestions.forEach((q, i) => {
       const t = trendPicks.find(p => p.topic === q.topic) || trendPicks[i];
@@ -1462,6 +1464,33 @@ ${CURRENT_LAW_RULES}`;
   }
 }
 
+// AIが返した問題の配列を読む。途中で切れていても、書き終わっている問題だけは使う
+function parseQuestionArray(text) {
+  const m = text.match(/\[[\s\S]*\]/);
+  if (m) { try { const a = JSON.parse(m[0]); if (Array.isArray(a)) return a.filter(validAIQuestion); } catch {} }
+  const out = [];
+  const start = text.indexOf('[');
+  if (start < 0) return out;
+  let depth = 0, inStr = false, esc = false, objStart = -1;
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === '{') { if (depth === 0) objStart = i; depth++; }
+    else if (c === '}') {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        try { const o = JSON.parse(text.slice(objStart, i + 1)); if (validAIQuestion(o)) out.push(o); } catch {}
+        objStart = -1;
+      }
+    }
+  }
+  return out;
+}
+function validAIQuestion(q) {
+  return q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length >= 2
+    && Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length;
+}
 function showQuestion() {
   if (quizQuestions[currentQIndex]?.is_past) { showPastQuestion(); return; }
   const q = quizQuestions[currentQIndex];
@@ -1623,7 +1652,7 @@ ${resultLine}
 全体で2000字程度に収め、受験生が十分に理解できるよう解説してください。`;
 
   try {
-    const data = await callClaude(prompt, 4000, 'explain', t => {
+    const data = await callClaude(prompt, 10000, 'explain', t => {
       container.innerHTML = `<div class="ai-explanation-content">${escapeHTML(t)}</div>`;
     });
     let text = data.content?.[0]?.text || '解説を取得できませんでした。';
