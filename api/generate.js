@@ -131,7 +131,7 @@ export default async function handler(req, res) {
       }
     }
     send({ done: true, stop_reason: stop, model: usedModel });
-    console.log(`[api] ok purpose=${purpose} model=${usedModel} stop=${stop} out_tokens=${outTokens} text_chars=${text.length} ms=${Date.now() - started} head=${JSON.stringify(text.slice(0, 120))}`);
+    console.log(`[api] ok purpose=${purpose} model=${usedModel} stop=${stop} out_tokens=${outTokens} text_chars=${text.length} items=${(text.match(/"question"\s*:/g) || []).length} ms=${Date.now() - started} head=${JSON.stringify(text.slice(0, 120))}`);
   } catch (err) {
     console.error(`[api] stream exception purpose=${purpose} model=${model} ms=${Date.now() - started}`, err);
     send({ error: 'AIの返答の受信中にエラーが発生しました。' });
