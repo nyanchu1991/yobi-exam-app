@@ -3,12 +3,14 @@ import { timingSafeEqual } from 'node:crypto';
 // サーバー側で固定する設定（クライアントからは変更できない）
 // 用途ごとにモデルを固定する。画面側は用途（purpose）を指定するだけで、モデル名は選べない
 const MODELS = {
-  generate: 'claude-haiku-4-5',  // 問題の生成
+  generate: 'claude-sonnet-5-5', // 問題の生成（現行法・判例の正確さを優先）
   explain: 'claude-sonnet-5-5',  // 過去問のAI解説（判例・条文の正確さを優先）
   daily: 'claude-sonnet-5-5',    // 今日の一問（1日1回。本試験レベルの正確さを優先）
 };
 const DEFAULT_PURPOSE = 'generate';
 const MAX_TOKENS_LIMIT = 4000;
+// 問題の生成だけは、10問まとめて作るため上限を大きくする
+const MAX_TOKENS_LIMIT_BY_PURPOSE = { generate: 12000 };
 const MAX_PROMPT_CHARS = 30000;
 
 function passphraseMatches(given) {
@@ -50,11 +52,12 @@ export default async function handler(req, res) {
   if (totalChars > MAX_PROMPT_CHARS) {
     return res.status(400).json({ error: 'プロンプトが長すぎます。' });
   }
+  const purpose = Object.hasOwn(MODELS, body.purpose) ? body.purpose : DEFAULT_PURPOSE;
+  const limit = MAX_TOKENS_LIMIT_BY_PURPOSE[purpose] || MAX_TOKENS_LIMIT;
   const requested = Number(body.max_tokens);
   const maxTokens = Number.isFinite(requested) && requested > 0
-    ? Math.min(Math.floor(requested), MAX_TOKENS_LIMIT)
+    ? Math.min(Math.floor(requested), limit)
     : 2000;
-  const purpose = Object.hasOwn(MODELS, body.purpose) ? body.purpose : DEFAULT_PURPOSE;
   const model = MODELS[purpose];
 
   const started = Date.now();

@@ -888,6 +888,16 @@ function getSubjectStats(subId) {
   return stats[subId];
 }
 
+// ─── AIへの共通の指示：現行法で出題・解説する ───
+// 例：会社に関する規定は2005年に商法から会社法へ移り、商法の旧第2編「会社」（旧52〜456条）は削除済み
+const CURRENT_LAW_RULES = `【現行法の厳守】
+- 必ず現行法（最新の改正を反映した法令）と現在の判例に基づくこと。改正前・廃止された条文や制度を、現行法として書かないこと
+- 会社に関する規定は「会社法○条」と書く。「商法○条」と書いてよいのは、現行の商法（第1編総則・第2編商行為・第3編海商）の規定だけ。商法の旧第2編「会社」（旧52条〜456条）は2005年の会社法制定で削除されている
+- 旧商法にあって会社法で廃止された制度（取締役の競業取引における介入権など）を、現行の制度として書かないこと
+- 民法は2017年の債権法改正・2018年の相続法改正などを反映した現行の条文で書く（例：「瑕疵担保責任」ではなく契約不適合責任、消滅時効は現行166条）
+- 刑法・刑事訴訟法・民事訴訟法・行政法なども同様に現行の条文で書く
+- 条文番号に確信が持てないときは、条文番号を書かずに内容で説明すること`;
+
 // ─── 今日の一問（アプリを開いたら1日1問、7科目を日替わりで○×形式） ───
 const DAILY_KEY = 'yobiDailyQ';       // { date, q, result }
 const DAILY_TOPICS_KEY = 'yobiDailyTopics'; // 最近出した論点（同じ論点の繰り返しを避ける）
@@ -950,6 +960,8 @@ async function generateDailyAI(subject) {
 - 条文の要件・例外、判例の結論、よく似た制度との違いなど、本試験で実際に問われる論点から選ぶ
 - 誤りの記述にする場合は、本試験と同様に一部だけを入れ替えるひっかけにする（明らかに誤りとわかる記述にはしない）
 - 条文番号・判例は正確なものだけを使い、確信が持てない判例名・日付は書かない
+
+${CURRENT_LAW_RULES}
 - 正しい記述と誤った記述は半々程度の確率で出す
 ${examples ? `\n本試験の記述の例（レベルと文体の参考。同じ内容は出さないこと）:\n${examples}\n` : ''}${recent.length ? `\n最近出した論点（避けること）: ${recent.join('、')}\n` : ''}
 【出力（JSONのみ・マークダウン不要）】
@@ -1095,6 +1107,7 @@ async function explainDaily() {
   box.innerHTML = '<div class="loading-text" style="font-size:13px;color:var(--text2);margin-top:10px;">AIが解説を作成中…</div>';
   const prompt = `司法試験予備試験の短答式（${d.q.subject}）の次の記述について、正誤の理由を受験生向けに解説してください。
 条文番号・判例は正確なものだけを挙げ、確信が持てない判例名・日付は書かないでください。
+${CURRENT_LAW_RULES}
 
 【記述】${d.q.statement}
 【正解】${d.q.answer ? '正しい' : '誤り'}
@@ -1264,11 +1277,19 @@ ${currentMode === 'weak' ? buildWeakContext(subjects) : ''}
 重要:
 - 問題は本試験レベルの正確な内容にすること
 - 選択肢は5択（0〜4のインデックスで答え指定）
+- 正解の選択肢が現行法で本当に正しく、他の選択肢が本当に誤りであることを確かめてから出力すること
 - 解説は条文番号・判例名・法的根拠を明示
-- JSONのみ返す`;
+- JSONのみ返す
+
+${CURRENT_LAW_RULES}`;
 
   try {
-    const data = await callClaude(prompt, 3000);
+    const data = await callClaude(prompt, Math.min(12000, 1200 * total + 1000), 'generate', t => {
+      if (session !== quizSession) return;
+      const n = (t.match(/"question"\s*:/g) || []).length;
+      const el = qc.querySelector('.loading-text');
+      if (el) el.textContent = `AIが問題を生成中…（${Math.min(n, total)} / ${total}問）`;
+    });
     if (session !== quizSession) return; // 生成中に演習を中断・やり直した
     const raw = data.content?.[0]?.text || '';
     let jsonText = raw.trim();
@@ -1428,7 +1449,9 @@ async function getAIExplanation(qIdx) {
     ? `【受験生の解答】${chosenText(q, a.chosen)}（${a.correct ? '正解。ただし理解が曖昧なまま当たった可能性もあるため、根拠を確認できるように' : '不正解。誤りの原因がわかるように'}解説すること）`
     : '';
   const prompt = `司法試験予備試験の短答式問題について、受験生向けに詳細に解説してください。
+過去の本試験問題なので、出題後の法改正で正誤や根拠条文が変わっている場合は、そのことと現行法での結論を必ず明記してください。
 条文番号・判例は正確なものだけを挙げ、確信が持てない判例名・日付は書かないでください。
+${CURRENT_LAW_RULES}
 
 【科目】${q.subject}
 【年度】${q.year_label}（${q.year}年）本試験 ${q.label || '第' + q.question_no + '問'}
